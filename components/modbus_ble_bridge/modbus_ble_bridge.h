@@ -44,7 +44,7 @@ class ModbusBleBridge : public Component, public ble_client::BLEClientNode {
   int errlen_ = 0;
   int c_ = 0;
   uint8_t last_sent_seq_ = 0;
-  // -1: not learned yet, 0: dongle does not echo the sequence byte, 1: it does.
+  // -1: no match yet, 0: one consecutive match, 1: dongle echo confirmed.
   int8_t seq_echo_state_ = -1;
   int total_calls_ = 0;
   int total_timeouts_ = 0;
