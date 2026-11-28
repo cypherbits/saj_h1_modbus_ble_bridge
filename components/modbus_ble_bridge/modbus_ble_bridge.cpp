@@ -518,25 +518,43 @@ void ModbusBleBridge::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_i
       const uint8_t *pData = param->notify.value;
       size_t length = param->notify.value_len;
 
-      // Correlate read responses with the request in flight. The dongle echoes
-      // the request sequence byte; learn that from the first valid-length
-      // response and only enforce it when present, so firmware that does not
-      // echo it keeps working. A stale response must not cancel the current
-      // request or be forwarded as its result.
+      // Validate the length first: a response from a different register block
+      // cannot complete this request, so keep waiting instead of cancelling
+      // it. Then correlate the sequence byte; two consecutive matches confirm
+      // the echo, so firmware that does not echo it keeps working.
       if (this->modbus_frame_response_[7] == FC_READ_HOLDING_REGISTERS) {
         if (length < 10) {
           ESP_LOGW(TAG, "BLE read response too short (%d bytes), dropping", (int) length);
           break;
         }
-        if (((int) length - 7) == this->total_registers_) {
-          if (this->seq_echo_state_ < 0) {
-            this->seq_echo_state_ = (pData[2] == this->last_sent_seq_) ? 1 : 0;
-            ESP_LOGI(TAG, "BLE response %s sequence byte", this->seq_echo_state_ ? "echoes" : "does not echo");
+        // A response with the wrong length cannot belong to the request in
+        // flight. Keep waiting instead of cancelling the current request.
+        if (((int) length - 7) != this->total_registers_) {
+          this->errlen_++;
+          ESP_LOGW(TAG, "Wrong response length (error %d): expected %d registers, got %d bytes", this->errlen_,
+                   this->total_registers_, (int) length - 7);
+          if (this->errlen_ > 5) {
+            ESP_LOGE(TAG, "Too many length errors (5) - resetting connection");
+            ESP_LOGI(TAG, "Closing TCP client due to repeated length errors");
+            this->errlen_ = 0;
+            this->close_client_();
           }
-          if (this->seq_echo_state_ == 1 && pData[2] != this->last_sent_seq_) {
+          break;
+        }
+        if (this->seq_echo_state_ == 1) {
+          if (pData[2] != this->last_sent_seq_) {
             ESP_LOGD(TAG, "Dropping stale BLE notification (seq %u, expected %u)", pData[2], this->last_sent_seq_);
             break;
           }
+        } else if (pData[2] == this->last_sent_seq_) {
+          if (this->seq_echo_state_ < 0) {
+            this->seq_echo_state_ = 0;
+          } else {
+            this->seq_echo_state_ = 1;
+            ESP_LOGI(TAG, "BLE response echoes sequence byte (confirmed)");
+          }
+        } else {
+          this->seq_echo_state_ = -1;
         }
       }
 
@@ -552,17 +570,6 @@ void ModbusBleBridge::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_i
         break;
       }
 
-      if (((int)length - 7) != this->total_registers_) {
-        this->errlen_++;
-        ESP_LOGW(TAG, "Wrong response length (error %d): expected %d registers, got %d bytes", this->errlen_, this->total_registers_, (int)length - 7);
-        if (this->errlen_ > 5) {
-          ESP_LOGE(TAG, "Too many length errors (5) - resetting connection");
-          ESP_LOGI(TAG, "Closing TCP client due to repeated length errors");
-          this->errlen_ = 0;
-          this->close_client_();
-        }
-        break;
-      }
       this->errlen_ = 0;
       this->consecutive_timeouts_ = 0;
 
