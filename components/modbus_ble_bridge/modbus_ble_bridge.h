@@ -62,6 +62,7 @@ class ModbusBleBridge : public Component, public ble_client::BLEClientNode {
   esp32_ble_client::BLECharacteristic *char_read_ = nullptr;
   esp32_ble_client::BLECharacteristic *char_write_ = nullptr;
 
+  void reset_ble_state_();
   void handle_modbus_tcp();
   bool send_ble_request(uint8_t *data, size_t len);
   bool send_all_(const uint8_t *data, size_t len);
