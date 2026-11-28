@@ -415,9 +415,18 @@ void ModbusBleBridge::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_i
     }
     case ESP_GATTC_DISCONNECT_EVT: {
       // ESPHome ignores a disconnect from the previous link in BLEClientBase,
-      // but it still forwards the event to every node. Closing the current
-      // connection and dropping the characteristics for a stale event would
-      // leave a new link without notifications.
+      // but it still forwards the event to every node. A delayed event from a
+      // previous link carries the old connection id; compare it before the
+      // state heuristic so an established new link is not torn down.
+      const uint16_t current_conn_id =
+          this->parent_ != nullptr ? this->parent_->get_conn_id()
+                                   : static_cast<uint16_t>(esp32_ble_client::UNSET_CONN_ID);
+      if (current_conn_id != static_cast<uint16_t>(esp32_ble_client::UNSET_CONN_ID) &&
+          param->disconnect.conn_id != current_conn_id) {
+        ESP_LOGD(TAG, "Ignoring stale BLE disconnect event (conn_id %u, current %u)",
+                 (unsigned) param->disconnect.conn_id, (unsigned) current_conn_id);
+        break;
+      }
       if (this->node_state != esp32_ble_tracker::ClientState::DISCONNECTING &&
           this->node_state != esp32_ble_tracker::ClientState::IDLE) {
         ESP_LOGD(TAG, "Ignoring stale BLE disconnect event (state=%s)",
