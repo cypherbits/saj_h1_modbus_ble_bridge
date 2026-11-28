@@ -255,7 +255,8 @@ void ModbusBleBridge::handle_modbus_tcp() {
       return;
     }
     avail = r;
-    this->last_rx_ = millis();
+    // Do not refresh last_rx_ here: MSG_PEEK returns the same buffered bytes
+    // on every loop, so a stalled partial frame would keep the idle timer alive.
   }
   if (!avail) return;
 
@@ -292,13 +293,14 @@ void ModbusBleBridge::handle_modbus_tcp() {
       return;
     }
     i = r;
-    this->last_rx_ = millis();
   }
   ESP_LOGD(TAG, "Read %d bytes from Modbus TCP client", i);
   if (i < static_cast<int>(MIN_TCP_FRAME)) {
     ESP_LOGW(TAG, "Incomplete Modbus TCP frame: %d bytes, aborting", i);
     return;
   }
+  // Only a complete request counts as activity for the idle timeout.
+  this->last_rx_ = millis();
 
   uint8_t unit_id = this->modbus_request_[6];
   uint8_t fn_code = this->modbus_request_[7];
