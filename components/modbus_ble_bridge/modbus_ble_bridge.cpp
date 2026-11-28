@@ -74,6 +74,18 @@ void ModbusBleBridge::handle_ble_timeout_(const char *where) {
   }
 }
 
+void ModbusBleBridge::reset_ble_state_() {
+  // Per-link state. A new connection may reuse handles or negotiate a
+  // different MTU, and any characteristic cached from the old link is gone.
+  this->char_read_ = nullptr;
+  this->char_write_ = nullptr;
+  this->seq_echo_state_ = -1;
+  this->waiting_message_ = false;
+  this->waiting_since_ = 0;
+  this->last_wait_log_ = 0;
+  this->errlen_ = 0;
+}
+
 void ModbusBleBridge::close_client_() {
   if (this->client_fd_ >= 0) {
     ::close(this->client_fd_);
@@ -394,10 +406,20 @@ void ModbusBleBridge::dump_config() {
 void ModbusBleBridge::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gattc_if,
                                           esp_ble_gattc_cb_param_t *param) {
   switch (event) {
+    case ESP_GATTC_CONNECT_EVT: {
+      // A new link has just been created and the MTU request is sent by
+      // ESPHome after this event. Drop everything cached from the old link now,
+      // before a new request can reuse a dangling characteristic pointer.
+      ESP_LOGD(TAG, "[gattc_event_handler] ESP_GATTC_CONNECT_EVT");
+      this->mtu_ = 0;
+      this->reset_ble_state_();
+      break;
+    }
     case ESP_GATTC_OPEN_EVT: {
       ESP_LOGI(TAG, "[gattc_event_handler] ESP_GATTC_OPEN_EVT");
       if (param->open.status == ESP_GATT_OK) {
         ESP_LOGI(TAG, "Connected successfully!");
+        this->reset_ble_state_();
         this->consecutive_timeouts_ = 0;
       } else {
         ESP_LOGW(TAG, "Connection failed, status=%d", param->open.status);
@@ -435,12 +457,22 @@ void ModbusBleBridge::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_i
     }
     case ESP_GATTC_SEARCH_CMPL_EVT: {
       ESP_LOGI(TAG, "[gattc_event_handler] ESP_GATTC_SEARCH_CMPL_EVT");
+      this->char_read_ = nullptr;
+      this->char_write_ = nullptr;
       this->char_read_ = this->parent_->get_characteristic(BLE_SERVICE, BLE_CHAR_READ);
       if (this->char_read_ == nullptr) {
         ESP_LOGE(TAG, "Read characteristic not found");
         break;
       }
       ESP_LOGD(TAG, "Found read characteristic");
+      this->char_write_ = this->parent_->get_characteristic(BLE_SERVICE, BLE_CHAR_WRITE);
+      if (this->char_write_ == nullptr) {
+        // Reads can still work without the write characteristic; leave the
+        // pointer null so write requests report the missing characteristic.
+        ESP_LOGW(TAG, "Write characteristic not found");
+      } else {
+        ESP_LOGD(TAG, "Found write characteristic");
+      }
       auto status = esp_ble_gattc_register_for_notify(this->parent_->get_gattc_if(), this->parent_->get_remote_bda(),
                                                       this->char_read_->handle);
       if (status) {
